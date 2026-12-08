@@ -3,17 +3,20 @@
 #   push em Leonardo/Ronaldo/Thiago
 #     -> verificar   exige entrada nova em historico/
 #     -> integrar    traz a main para a branch e leva a branch para a main
-#     -> publicar    injeta o histórico e publica no GitHub Pages
+#     -> publicar    injeta o histórico e publica no Cloudflare Pages
 #     -> sincronizar devolve a main para as outras branches
 #
 #   push na main        -> publicar -> sincronizar
 #   Run workflow (SHA)  -> publicar apenas (rollback, não altera a main)
 #
 # Configuração necessária, uma vez:
-#   Settings > Pages > Source: GitHub Actions
-#   Settings > Environments > github-pages > Deployment branches: All branches
+#   Settings > Secrets and variables > Actions:
+#     CLOUDFLARE_API_TOKEN  (token com permissão Cloudflare Pages: Edit)
+#     CLOUDFLARE_ACCOUNT_ID
 #   Settings > Actions > General > Workflow permissions: Read and write
 #     (só isso — não é preciso liberar criação de PR pelas Actions)
+#
+# Site: https://modulo-pricing.pages.dev (protegido pelo Cloudflare Access)
 
 name: Publicar prototipo
 
@@ -29,8 +32,6 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 concurrency:
   group: prototipo
@@ -154,9 +155,6 @@ jobs:
        github.ref_name == 'main' ||
        needs.integrar.result == 'success')
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -190,25 +188,27 @@ jobs:
           ALVO_HTML: index.html
         run: python3 .github/scripts/injetar_historico.py
 
-      - name: Desativar Jekyll
-        run: touch .nojekyll
-
-      - uses: actions/configure-pages@v5
-
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: "."
+      - name: Montar pasta do site
+        run: |
+          # Copia tudo menos o .git para uma pasta limpa de publicação.
+          mkdir -p "$RUNNER_TEMP/site"
+          rsync -a --exclude='.git' ./ "$RUNNER_TEMP/site/"
 
       - name: Deploy
         id: deploy
-        uses: actions/deploy-pages@v4
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy ${{ runner.temp }}/site --project-name=modulo-pricing --branch=main --commit-hash=${{ inputs.ref || needs.integrar.outputs.sha || github.sha }} --commit-dirty=true
 
       - name: Resumo
         run: |
           {
             echo "## Publicado — v${{ steps.hist.outputs.versao }}"
             echo ""
-            echo "- Site: ${{ steps.deploy.outputs.page_url }}"
+            echo "- Site: https://modulo-pricing.pages.dev"
+            echo "- Deploy: ${{ steps.deploy.outputs.deployment-url }}"
             echo "- Commit: \`$(git rev-parse --short HEAD)\`"
             echo "- Origem: \`${{ inputs.ref || github.ref_name }}\`"
           } >> $GITHUB_STEP_SUMMARY
